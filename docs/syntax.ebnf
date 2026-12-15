@@ -1,0 +1,40 @@
+(* TStorm parser grammar. Whitespace (including newlines) and # comments are ignored.
+   ID = [A-Za-z_][A-Za-z_0-9]* excluding lexer reserved words.
+   INTEGER = [0-9]+. Types currently consist of one ID.
+   Repetition { ... }; optional [ ... ]; one or more expressed explicitly.
+*)
+program = module, { module } ;
+module = "module", ID, "in", { port }, "out", { port },
+         [ "init", ID ], { declaration | state } ;
+port = ID, [ "{", timing, "}" ], ":", ID ;
+declaration = [ "shared" ], "node", ID, ":", ID, "=", updates
+            | "newnode", identifiers, "=", ID, identifiers ;
+identifiers = "(", [ ID, { ",", ID } ], ")" ;
+state = "state", ID, "{", { declaration }, "switch", ":", updates, "}" ;
+updates = "{", update, { update }, "}" ;
+update = timing, "=>", expression, [ ";" ] ;
+
+timing = timing_and, { "or", timing_and } ;
+timing_and = timing_atom, { "and", timing_atom | "but", "not", "(", timing, ")" } ;
+timing_atom = milliseconds, [ "*", "@n", "+", milliseconds ]
+            | "(", timing, ")" ;
+milliseconds = INTEGER, "ms" ;
+
+expression = logical_or ;
+logical_or = logical_and, { "||", logical_and } ;
+logical_and = comparison, { "&&", comparison } ;
+comparison = addition, { ( "==" | "!=" | "<" | "<=" | ">" | ">=" ), addition } ;
+addition = multiplication, { ( "+" | "-" ), multiplication } ;
+multiplication = prefix, { ( "*" | "/" | "%" ), prefix } ;
+prefix = ( "-" | "!" | "not" ), prefix
+       | "if", expression, "then", expression, "else", expression
+       | "(", expression, ")"
+       | INTEGER | "True" | "False" | ID, [ "@last" ] | "@retain" ;
+
+(* Binary operators at the same precedence associate to the left.
+   Each else belongs to the nearest unmatched if.
+   Neither positivity of a period nor type compatibility is checked here.
+   In/out lists and module bodies may be empty; states require a nonempty switch.
+   Additional validation: init is required iff the module contains a state.
+   Its ID must name a state declared within that same module.
+*)

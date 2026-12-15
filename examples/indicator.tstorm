@@ -1,0 +1,35 @@
+# Listing 2 and its continuation, with seconds converted to milliseconds.
+module indicator
+  in sensor : Int
+  out level : Int
+  init normal
+
+state normal {
+  node acc : Int = {
+    600000ms * @n + 598000ms => sensor
+    600000ms * @n + 599000ms or 600000ms * @n + 600000ms => acc@last + sensor
+  }
+  node level : Int = {
+    600000ms * @n + 600000ms => acc / 3
+  }
+  switch: {
+    600000ms * @n + 600000ms => if level > 3500 then high_freq else @retain
+  }
+}
+
+state high_freq {
+  node acc : Int = {
+    60000ms * @n + 58000ms => sensor
+    60000ms * @n + 59000ms or 60000ms * @n + 60000ms => acc@last + sensor
+  }
+  node level : Int = {
+    60000ms * @n + 60000ms => acc / 3
+  }
+  switch: {
+    60000ms * @n + 60000ms => if level < 3000 then normal else @retain
+  }
+}
+
+node diff : Int = {
+  300000ms * @n + 600000ms => level - sensor
+}

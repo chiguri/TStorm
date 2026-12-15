@@ -1,0 +1,9 @@
+(test
+ (name parser_test)
+ (libraries tstorm)
+ (deps (glob_files ../examples/*.tstorm)))
+
+(rule
+ (alias runtest)
+ (action
+  (run %{exe:../bin/main.exe} ../examples/indicator.tstorm ../examples/water_alarm.tstorm)))
