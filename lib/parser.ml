@@ -153,11 +153,13 @@ let state p =
   let switches = updates p in expect p "}";
   { name; declarations; switches; span = span_from p start }
 
-let ports p =
+let ports ~allow_timing p =
   let rec loop acc = match (current p).kind with
     | Word s when not (List.mem s reserved) ->
         let start = (current p).span.start in
         let name = identifier p in
+        if not allow_timing && at p "{" then
+          fail p "input declarations cannot specify timing; use a node update rule";
         let timing = if accept p "{" then (
           let t = timing p in expect p "}"; Some t) else None in
         expect p ":";
@@ -170,8 +172,8 @@ let ports p =
 let module_ p =
   let start = (current p).span.start in expect p "module";
   let name = identifier p in expect p "in";
-  let inputs = ports p in expect p "out";
-  let outputs = ports p in
+  let inputs = ports ~allow_timing:false p in expect p "out";
+  let outputs = ports ~allow_timing:true p in
   let initial_state = if accept p "init" then (
     let start = (previous p).span.start in
     let state_name = identifier p in

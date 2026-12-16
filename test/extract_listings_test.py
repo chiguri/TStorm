@@ -21,6 +21,10 @@ class ExtractListingsTest(unittest.TestCase):
         self.assertEqual(result[2], "module m in out")
         self.assertEqual(result[6], "node x : Int = { 1ms => 0 }")
         self.assertEqual(result[0], "")
+        skipped = extractor.extract(source, skip_first_listing=True).splitlines()
+        self.assertEqual(len(skipped), len(result))
+        self.assertEqual(skipped[2], "")
+        self.assertEqual(skipped[6], result[6])
 
     def test_explicit_unit_conversion(self):
         source = "\\begin{lstlisting}\n60s 2 s 3ms 4us sensor1s 1second\n\\end{lstlisting}\n"

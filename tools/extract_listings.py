@@ -6,7 +6,7 @@ import re
 import sys
 
 
-def extract(source: str, seconds_to_ms: bool = False) -> str:
+def extract(source: str, seconds_to_ms: bool = False, *, skip_first_listing: bool = False) -> str:
     inside = False
     count = 0
     result = []
@@ -22,7 +22,7 @@ def extract(source: str, seconds_to_ms: bool = False) -> str:
                 raise ValueError("unmatched end of lstlisting")
             inside = False
             result.append("\n")
-        elif inside:
+        elif inside and (not skip_first_listing or count > 1):
             if seconds_to_ms:
                 line = re.sub(
                     r"\b([0-9]+)\s*s\b",
@@ -34,8 +34,9 @@ def extract(source: str, seconds_to_ms: bool = False) -> str:
             result.append("\n")
     if inside:
         raise ValueError("unterminated lstlisting")
-    if not count:
-        raise ValueError("no lstlisting found")
+    if count <= int(skip_first_listing):
+        raise ValueError("no lstlisting found after skipping the first" if skip_first_listing
+                         else "no lstlisting found")
     return "".join(result)
 
 
@@ -44,9 +45,12 @@ def main() -> int:
     parser.add_argument("paper", type=Path)
     parser.add_argument("--seconds-to-ms", action="store_true",
                         help="explicitly convert the paper's integer seconds to ms")
+    parser.add_argument("--skip-first-listing", action="store_true",
+                        help="skip the opening TEFRP example while preserving line numbers")
     args = parser.parse_args()
     try:
-        sys.stdout.write(extract(args.paper.read_text(encoding="utf-8"), args.seconds_to_ms))
+        sys.stdout.write(extract(args.paper.read_text(encoding="utf-8"), args.seconds_to_ms,
+                                 skip_first_listing=args.skip_first_listing))
     except (OSError, UnicodeError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1

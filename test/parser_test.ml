@@ -39,9 +39,16 @@ let () =
           | Union (_, { value = Difference ({ value = Intersection _; _ }, _); _ }) -> true
           | _ -> false)
      | _ -> false);
-  check "ports, periodic timing, parenthesized timings, empty newnode arguments"
-    (List.length (parse
-      "module m in x { (1ms * @n + 0ms) or 2ms } : Int out\nnewnode () = clock()") = 1);
+  check "output port timing, parenthesized timings, empty newnode arguments"
+    (match parse "module m in x : Int out y { (1ms * @n + 0ms) or 2ms } : Int\nnewnode () = clock()" with
+     | [{ inputs = [{ timing = None; _ }]; outputs = [{ timing = Some _; _ }]; _ }] -> true
+     | _ -> false);
+  check "periodic input sampling in a node update rule"
+    (match parse (module_prefix ^ "node y : Int = { 10ms * @n + 10ms => x }") with
+     | [{ items = [Declaration { value = Node { updates = [u]; _ }; _ }]; _ }] ->
+         u.timing.value = Periodic { period_ms = "10"; offset_ms = "10" }
+         && u.expression.value = Variable "x"
+     | _ -> false);
   check "multiple ports and newnode bindings"
     (match parse "module m in a : Int b : Bool out c : Int d : Bool newnode (c,d) = f(a,b)" with
      | [{ inputs = [_; _]; outputs = [_; _];
@@ -92,6 +99,7 @@ let () =
     "missing in", "module m out";
     "missing output section", "module m in x : Int";
     "missing type", "module m in x out";
+    "timing in input declaration", "module m in x { 10ms } : Int out";
     "empty node rules", module_prefix ^ "node y : Int = {}";
     "empty switch rules", module_prefix ^ "state idle { switch: {} }";
     "missing switch", module_prefix ^ "state idle {}";

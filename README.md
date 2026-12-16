@@ -36,13 +36,13 @@ wsl.exe --exec sh -lc 'dune exec bin/main.exe -- examples/indicator.tstorm'
 
 ```sh
 set -o pipefail # bashを使用する場合
-python3 tools/extract_listings.py ../PaperRepo/WCTP2026/WCTP2026.tex --seconds-to-ms |
+python3 tools/extract_listings.py ../PaperRepo/WCTP2026/WCTP2026.tex --seconds-to-ms --skip-first-listing |
   dune exec bin/main.exe -- -
 ```
 
-抽出器は全 `lstlisting` を掲載順に連結します。途中の `node diff` のような断片は
-直前のモジュールに続きます。冒頭のTEFRP例も、今回実装するTStorm構文の部分集合として
-検査します。論文の秒表記は `--seconds-to-ms` を指定した場合だけ整数ミリ秒へ換算します。
+抽出器は `lstlisting` を掲載順に連結します。途中の `node diff` のような断片は
+直前のモジュールに続きます。`--skip-first-listing` で、入力宣言に時刻指定がある冒頭のTEFRP例を飛ばします。
+論文の秒表記は `--seconds-to-ms` を指定した場合だけ整数ミリ秒へ換算します。
 構文解析器自体は `s` や `us` を受理しません。原稿ファイルは変更しません。
 エラーの行番号は元のTeXと一致します。単位換算した行の列番号は換算後のものです。
 抽出器は、この論文の単純な `lstlisting` 環境を対象とし、TeXマクロの展開は行いません。
@@ -64,6 +64,7 @@ python3 tools/extract_listings.py ../PaperRepo/WCTP2026/WCTP2026.tex --seconds-t
 | モジュール直下の定義 | 状態宣言の後にも `node` 等を許可（`diff` の例に対応） |
 | 時間単位 | `ms` のみ。非負整数を字句として保持 |
 | 型 | 型名一つ（`Int`、`Bool` など）。型の妥当性は未検査 |
+| 入力宣言 | `in sensor : Int` のように名前と型を書く。定期的な取り込みの時刻は `node` の更新規則に書く |
 | 式 | 図の `...` を、例で必要な条件式と一般的な演算子に具体化 |
 
 正確な文法と演算子の優先順位は [docs/syntax.ebnf](docs/syntax.ebnf) を参照してください。
