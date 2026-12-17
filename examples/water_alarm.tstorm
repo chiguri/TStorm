@@ -1,11 +1,14 @@
 module water_alarm
-  in sensor : Int
-  out level : Int
-      warning : Bool
+  in sensor { 598000ms } : Int
+  out level { 600000ms } : Int
+      warning { 60000ms } : Bool
 
 newnode (level) = indicator(sensor)
 node alarm : Bool = {
   60000ms => False
   60000ms * @n + 600000ms => if level > 3500 then True
                             else (alarm@last && level >= 2000)
+}
+node warning : Bool = {
+  60000ms or 60000ms * @n + 600000ms => alarm
 }

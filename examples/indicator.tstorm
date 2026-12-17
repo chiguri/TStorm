@@ -1,7 +1,7 @@
 # Listing 2 and its continuation, with seconds converted to milliseconds.
 module indicator
-  in sensor : Int
-  out level : Int
+  in sensor { 598000ms } : Int
+  out level { 600000ms } : Int
   init normal
 
 state normal {

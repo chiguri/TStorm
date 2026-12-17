@@ -9,7 +9,7 @@ let check name condition =
 let parse source = match Parser.parse_string source with
   | Ok ast -> ast
   | Error e -> failwith (Diagnostic.to_string e)
-let module_prefix = "module m in x : Int out y : Int\n"
+let module_prefix = "module m in x { 0ms } : Int out y { 1ms } : Int\n"
 let node expression = module_prefix ^ "node y : Int = { 1ms => " ^ expression ^ " }"
 let expect_error name source =
   check name (match Parser.parse_string source with Error _ -> true | Ok _ -> false)
@@ -39,10 +39,14 @@ let () =
           | Union (_, { value = Difference ({ value = Intersection _; _ }, _); _ }) -> true
           | _ -> false)
      | _ -> false);
-  check "output port timing, parenthesized timings, empty newnode arguments"
-    (match parse "module m in x : Int out y { (1ms * @n + 0ms) or 2ms } : Int\nnewnode () = clock()" with
-     | [{ inputs = [{ timing = None; _ }]; outputs = [{ timing = Some _; _ }]; _ }] -> true
+  check "input and output availability times"
+    (match parse module_prefix with
+     | [{ inputs = [{ available_from_ms = "0"; _ }];
+          outputs = [{ available_from_ms = "1"; _ }]; _ }] -> true
      | _ -> false);
+  check "parenthesized update timings and empty newnode arguments"
+    (List.length (parse (module_prefix ^
+       "node y : Int = { (1ms * @n + 0ms) or 2ms => x }\nnewnode () = clock()")) = 1);
   check "periodic input sampling in a node update rule"
     (match parse (module_prefix ^ "node y : Int = { 10ms * @n + 10ms => x }") with
      | [{ items = [Declaration { value = Node { updates = [u]; _ }; _ }]; _ }] ->
@@ -50,7 +54,7 @@ let () =
          && u.expression.value = Variable "x"
      | _ -> false);
   check "multiple ports and newnode bindings"
-    (match parse "module m in a : Int b : Bool out c : Int d : Bool newnode (c,d) = f(a,b)" with
+    (match parse "module m in a { 0ms } : Int b { 0ms } : Bool out c { 1ms } : Int d { 1ms } : Bool newnode (c,d) = f(a,b)" with
      | [{ inputs = [_; _]; outputs = [_; _];
           items = [Declaration { value = Newnode { outputs = ["c"; "d"]; inputs = ["a"; "b"]; _ }; _ }]; _ }] -> true
      | _ -> false);
@@ -97,9 +101,12 @@ let () =
     "empty file", "";
     "missing module name", "module in out";
     "missing in", "module m out";
-    "missing output section", "module m in x : Int";
-    "missing type", "module m in x out";
-    "timing in input declaration", "module m in x { 10ms } : Int out";
+    "missing output section", "module m in x { 0ms } : Int";
+    "missing type", "module m in x { 0ms } out";
+    "missing input availability", "module m in x : Int out";
+    "missing output availability", "module m in out y : Int";
+    "periodic input availability", "module m in x { 10ms * @n + 10ms } : Int out";
+    "multiple output availability times", "module m in out y { 10ms or 20ms } : Int";
     "empty node rules", module_prefix ^ "node y : Int = {}";
     "empty switch rules", module_prefix ^ "state idle { switch: {} }";
     "missing switch", module_prefix ^ "state idle {}";

@@ -4,10 +4,9 @@
    Repetition { ... }; optional [ ... ]; one or more expressed explicitly.
 *)
 program = module, { module } ;
-module = "module", ID, "in", { input_port }, "out", { output_port },
+module = "module", ID, "in", { port }, "out", { port },
          [ "init", ID ], { declaration | state } ;
-input_port = ID, ":", ID ;
-output_port = ID, [ "{", timing, "}" ], ":", ID ;
+port = ID, "{", milliseconds, "}", ":", ID ;
 declaration = [ "shared" ], "node", ID, ":", ID, "=", updates
             | "newnode", identifiers, "=", ID, identifiers ;
 identifiers = "(", [ ID, { ",", ID } ], ")" ;

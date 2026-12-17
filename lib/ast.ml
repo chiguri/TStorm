@@ -21,7 +21,7 @@ and expr_desc =
   | Binary of string * expr * expr
   | If of expr * expr * expr
 
-type port = { name : string; typ : string; timing : timing option; span : span }
+type port = { name : string; typ : string; available_from_ms : string; span : span }
 type update = { timing : timing; expression : expr; span : span }
 type declaration = declaration_desc located
 and declaration_desc =
