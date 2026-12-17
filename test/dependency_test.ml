@@ -134,3 +134,25 @@ module m in out init a
 state a { node x : Int = { 10ms => 1 } switch: { 10ms => b } }
 state b { node x : Int = { 10ms => 2 } switch: { 10ms => @retain } }
 |}
+
+let () =
+  check {|
+module m in out value { 10ms } : Int init a
+state a {
+  node value : Int = { 10ms => 1 }
+  switch: { 10ms => b }
+}
+state b {
+  node saved : Int = { 10ms => value }
+  switch: { 10ms => @retain }
+}
+|};
+  check {|
+module m in out value { 10ms } : Int init a
+node value : Int = { 10ms => 1 }
+state a { switch: { 10ms => @retain } }
+|};
+  check ~error:"output is not defined in the module or any state: value" {|
+module m in out value { 10ms } : Int init a
+state a { switch: { 10ms => @retain } }
+|}

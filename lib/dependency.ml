@@ -8,6 +8,7 @@ type guard = { clock : clock; schedule : Schedule.t }
 type rule = { guard : guard; expression : expr }
 type source =
   | Input
+  | Held
   | Node of { rules : rule list; guard : guard }
   | Child of string list
 
@@ -168,12 +169,19 @@ let check_module ~error ~get_child (m : module_) : summary =
     ) env decls
   in
   let globals = extend Module inputs decls in
+  List.iter (fun (port : port) ->
+    if not (Names.mem port.name globals || Names.mem port.name attributes) then
+      error port.span ("output is not defined in the module or any state: " ^ port.name)
+  ) m.outputs;
   let check_state state =
     let local_decls, switch = match state with
       | None -> ([], [])
       | Some state -> (state.declarations, scheduled error State state.switches)
     in
     let env = extend State globals local_decls in
+    let env = List.fold_left (fun env (port : port) ->
+      if Names.mem port.name env then env else add port.name Held port.span env
+    ) env m.outputs in
     let global_scope = Names.filter (fun name _ ->
       Names.mem name globals || Name_set.mem name visible_names) env in
     let lookup scope name span =
@@ -200,7 +208,7 @@ let check_module ~error ~get_child (m : module_) : summary =
       if Name_set.mem name input_names || Name_set.mem name output_names then
         error span ("@last is unavailable for input or output " ^ name);
       match binding.source with
-      | Input | Child _ -> error span ("@last is unavailable for input or output " ^ name)
+      | Input | Held | Child _ -> error span ("@last is unavailable for input or output " ^ name)
       | Node { guard = write; _ } ->
           if read.clock <> write.clock then
             error span ("cannot prove a simultaneous update for " ^ name ^ "@last across clocks");
@@ -218,7 +226,7 @@ let check_module ~error ~get_child (m : module_) : summary =
         let binding = lookup scope name span in
         if last then (check_last ~name ~span ~read:rule.guard binding; []) else
         let guards = match binding.source with
-          | Input | Child _ -> [rule.guard]
+          | Input | Held | Child _ -> [rule.guard]
           | Node { guard; _ } -> [rule.guard; guard]
         in
         [{ target = name; guards; span }]) rule.expression
@@ -226,14 +234,14 @@ let check_module ~error ~get_child (m : module_) : summary =
     Names.iter (fun owner binding ->
       let scope = if Names.mem owner globals then global_scope else env in
       let edges = match binding.source with
-        | Input -> []
+        | Input | Held -> []
         | Node { rules; _ } -> List.concat_map (edges_for_rule scope) rules
         | Child dependencies ->
             List.map (fun name ->
               let target = lookup scope name binding.span in
               let guards = match target.source with
                 | Node { guard; _ } -> [guard]
-                | Input | Child _ -> []
+                | Input | Held | Child _ -> []
               in
               { target = name; guards; span = binding.span }) dependencies
       in
@@ -241,10 +249,7 @@ let check_module ~error ~get_child (m : module_) : summary =
     ) env;
     List.iter (fun rule -> ignore (edges_for_rule ~states:state_names env rule)) switch;
     check_cycles error !graph;
-    List.map (fun (port : port) ->
-      if not (Names.mem port.name env) || Name_set.mem port.name input_names then
-        error port.span ("output is not defined: " ^ port.name);
-      input_dependencies input_names !graph port.name) m.outputs
+    List.map (fun (port : port) -> input_dependencies input_names !graph port.name) m.outputs
   in
   let configurations = match states with [] -> [None] | _ -> List.map Option.some states in
   List.fold_left (fun summary state ->
