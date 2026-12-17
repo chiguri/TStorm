@@ -105,3 +105,32 @@ state a {
   switch: { 10ms => @retain }
 }
 |}
+
+let () =
+  check ~error:"unknown time-varying value: missing" {|
+module m in out
+node x : Int = { 10ms => if True then 1 else missing }
+|};
+  check ~error:"unknown time-varying value: missing" {|
+module m in out
+newnode () = child(missing)
+module child in unused { 0ms } : Int out
+|};
+  check ~error:"duplicate port: x" {|
+module m in x { 0ms } : Int out x { 10ms } : Int
+|};
+  check ~error:"duplicate value: x" {|
+module m in out init a
+node x : Int = { 10ms => 1 }
+state a { node x : Int = { 10ms => 2 } switch: { 10ms => @retain } }
+|};
+  check ~error:"value is declared both shared and non-shared: x" {|
+module m in out init a
+state a { shared node x : Int = { 10ms => 1 } switch: { 10ms => b } }
+state b { node x : Int = { 10ms => 2 } switch: { 10ms => @retain } }
+|};
+  check {|
+module m in out init a
+state a { node x : Int = { 10ms => 1 } switch: { 10ms => b } }
+state b { node x : Int = { 10ms => 2 } switch: { 10ms => @retain } }
+|}

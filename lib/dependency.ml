@@ -31,7 +31,7 @@ let scheduled error clock updates =
   ) (Schedule.Never, []) updates in
   List.rev rules
 
-let references ?states resolve =
+let references ?states ?(all_branches = false) resolve =
   let rec visit result (expr : expr) =
     match expr.value with
     | Variable name when result && Option.fold ~none:false ~some:(Name_set.mem name) states -> []
@@ -41,8 +41,8 @@ let references ?states resolve =
     | Binary (_, left, right) -> visit false left @ visit false right
     | If (condition, yes, no) ->
         (match condition.value with
-         | Boolean true -> visit result yes
-         | Boolean false -> visit result no
+         | Boolean true when not all_branches -> visit result yes
+         | Boolean false when not all_branches -> visit result no
          | _ -> visit false condition @ visit result yes @ visit result no)
     | Integer _ | Boolean _ | Retain -> []
   in
@@ -111,18 +111,35 @@ let split_items items =
     | Declaration decl -> (decl :: decls, states)
     | State state -> (decls, state :: states)) items ([], [])
 
+let check_names error kind name names span =
+  if Name_set.mem name names then error span ("duplicate " ^ kind ^ ": " ^ name);
+  Name_set.add name names
+
 let check_module ~error ~get_child (m : module_) : summary =
   let input_names = List.fold_left (fun set (port : port) -> Name_set.add port.name set)
       Name_set.empty m.inputs in
-  let output_names = List.fold_left (fun set (port : port) -> Name_set.add port.name set)
-      Name_set.empty m.outputs in
+  let ports = List.fold_left (fun set (port : port) ->
+    check_names error "port" port.name set port.span) input_names m.outputs in
+  let output_names = Name_set.diff ports input_names in
   let decls, states = split_items m.items in
-  let state_names = List.fold_left (fun set (state : state) -> Name_set.add state.name set)
+  let state_names = List.fold_left (fun set (state : state) ->
+    check_names error "state" state.name set state.span)
       Name_set.empty states in
-  let shared_names = List.fold_left (fun set state ->
-    List.fold_left (fun set (decl : declaration) -> match decl.value with
-      | Node { shared = true; name; _ } -> Name_set.add name set
-      | _ -> set) set state.declarations) Name_set.empty states in
+  let attributes = List.fold_left (fun attributes state ->
+    List.fold_left (fun attributes (decl : declaration) ->
+      let add shared attributes name =
+        (match Names.find_opt name attributes with
+         | Some previous when previous <> shared ->
+             error decl.span ("value is declared both shared and non-shared: " ^ name)
+         | _ -> ());
+        Names.add name shared attributes
+      in
+      match decl.value with
+      | Node { shared; name; _ } -> add shared attributes name
+      | Newnode { outputs; _ } -> List.fold_left (add false) attributes outputs
+    ) attributes state.declarations) Names.empty states in
+  let shared_names = Names.fold (fun name shared names ->
+    if shared then Name_set.add name names else names) attributes Name_set.empty in
   let visible_names = Name_set.union output_names shared_names in
   let add name source span env =
     if Names.mem name env then error span ("duplicate value: " ^ name);
@@ -164,6 +181,20 @@ let check_module ~error ~get_child (m : module_) : summary =
       | Some binding -> binding
       | None -> error span ("unknown time-varying value: " ^ name); assert false
     in
+    let check_references ?states scope expression =
+      references ?states ~all_branches:true (fun _ name span ->
+        ignore (lookup scope name span); []) expression |> ignore
+    in
+    let check_declaration scope (decl : declaration) = match decl.value with
+      | Node { updates; _ } -> List.iter (fun (update : update) ->
+          check_references scope update.expression) updates
+      | Newnode { inputs; _ } ->
+          List.iter (fun name -> ignore (lookup scope name decl.span)) inputs
+    in
+    List.iter (check_declaration global_scope) decls;
+    List.iter (check_declaration env) local_decls;
+    Option.iter (fun state -> List.iter (fun (update : update) ->
+      check_references ~states:state_names env update.expression) state.switches) state;
     let graph = ref Names.empty in
     let check_last ~name ~span ~read binding =
       if Name_set.mem name input_names || Name_set.mem name output_names then
@@ -208,13 +239,6 @@ let check_module ~error ~get_child (m : module_) : summary =
       in
       graph := Names.add owner edges !graph
     ) env;
-    let check_arguments scope (decl : declaration) = match decl.value with
-      | Node _ -> ()
-      | Newnode { inputs; _ } ->
-          List.iter (fun name -> ignore (lookup scope name decl.span)) inputs
-    in
-    List.iter (check_arguments global_scope) decls;
-    List.iter (check_arguments env) local_decls;
     List.iter (fun rule -> ignore (edges_for_rule ~states:state_names env rule)) switch;
     check_cycles error !graph;
     List.map (fun (port : port) ->
