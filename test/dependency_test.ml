@@ -97,6 +97,23 @@ node y : Int = { 10ms => b }
 module m in out
 node a : Int = { 0ms * @n + 10ms => 0 }
 |};
+  check ~error:"an update rule cannot fire at 0ms" {|
+module m in out
+node value : Int = { 0ms => 1 }
+|};
+  check ~error:"an update rule cannot fire at 0ms" {|
+module m in out value { 10ms } : Int init active
+node value : Int = { 10ms => 1 }
+state active { switch: { 0ms => active } }
+|};
+  check ~error:"an update rule cannot fire at 0ms" {|
+module m in out init active
+state active { switch: { 20ms or 10ms * @n + 0ms => @retain } }
+|};
+  check {|
+module m in source { 0ms } : Int out value { 10ms } : Int
+node value : Int = { (10ms * @n + 0ms) but not(0ms) => source }
+|};
   check ~error:"unknown time-varying value: hidden" {|
 module m in out init a
 node global : Int = { 10ms => hidden }

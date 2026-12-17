@@ -27,6 +27,8 @@ let first error span schedule =
 let scheduled error clock updates =
   let _, rules = List.fold_left (fun (earlier, rules) (update : update) ->
     let schedule = Schedule.of_ast ~error update.timing in
+    if Schedule.contains schedule 0 then
+      error update.timing.span "an update rule cannot fire at 0ms";
     let guard = { clock; schedule = Schedule.difference schedule earlier } in
     (Schedule.union earlier schedule, { guard; expression = update.expression } :: rules)
   ) (Schedule.Never, []) updates in

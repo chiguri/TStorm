@@ -33,7 +33,8 @@ prefix = ( "-" | "!" | "not" ), prefix
 
 (* Binary operators at the same precedence associate to the left.
    Each else belongs to the nearest unmatched if.
-   Neither positivity of a period nor type compatibility is checked here.
+   Semantic checks require positive periods and exclude 0ms from update schedules.
+   Port availability may start at 0ms.
    In/out lists and module bodies may be empty; states require a nonempty switch.
    Additional validation: init is required iff the module contains a state.
    Its ID must name a state declared within that same module.
