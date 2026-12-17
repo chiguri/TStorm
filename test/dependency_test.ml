@@ -222,3 +222,86 @@ state a {
   switch: { 5ms => a }
 }
 |}
+
+let () =
+  check {|
+module m in enabled { 0ms } : Bool out result { 10ms } : Int init active
+node counter : Int = { 5ms => 0; 10ms * @n + 10ms => counter@last + 1 }
+state active {
+  node result : Int = { 10ms => if enabled == True then -counter else counter % 2 }
+  switch: { 10ms => if !enabled || counter < 0 then idle else @retain }
+}
+state idle { switch: { 10ms => if not enabled then @retain else active } }
+|};
+  check ~error:"unknown type: Float" {|
+module m in value { 0ms } : Float out
+|};
+  check ~error:"unknown type: Float" {|
+module m in out
+node value : Float = { 10ms => 0 }
+|};
+  check ~error:"update of value: expected Int, found Bool" {|
+module m in out
+node value : Int = { 10ms => True }
+|};
+  check ~error:"left operand of +: expected Int, found Bool" {|
+module m in out
+node value : Int = { 10ms => True + 1 }
+|};
+  check ~error:"right operand of ==: expected Int, found Bool" {|
+module m in out
+node value : Bool = { 10ms => 1 == False }
+|};
+  check ~error:"if condition: expected Bool, found Int" {|
+module m in out
+node value : Int = { 10ms => if 0 then 1 else 2 }
+|};
+  check ~error:"else branch of if: expected Int, found Bool" {|
+module m in out
+node value : Int = { 10ms => if True then 1 else False }
+|};
+  check ~error:"operand of !: expected Bool, found Int" {|
+module m in out
+node value : Int = { 5ms => 0; 10ms => if !value@last then 1 else 0 }
+|};
+  check ~error:"switch result must name a state or be @retain" {|
+module m in out init active
+state active { switch: { 10ms => True } }
+|};
+  check ~error:"unknown state in switch result: absent" {|
+module m in out init active
+state active { switch: { 10ms => if True then @retain else absent } }
+|};
+  check ~error:"@retain can only be the result of a switch rule" {|
+module m in out
+node value : Int = { 10ms => @retain }
+|};
+  check ~error:"output value: expected Int, found Bool" {|
+module m in out value { 10ms } : Int init active
+state active {
+  node value : Bool = { 10ms => True }
+  switch: { 10ms => @retain }
+}
+|};
+  check ~error:"input expected of child (argument actual): expected Int, found Bool" {|
+module parent in actual { 0ms } : Bool out
+newnode () = child(actual)
+module child in expected { 0ms } : Int out
+|};
+  check ~error:"output value: expected Int, found Bool" {|
+module parent in out value { 10ms } : Int
+newnode (value) = child()
+module child in out value { 10ms } : Bool
+node value : Bool = { 10ms => True }
+|};
+  check ~error:"shared value shared_value: expected Int, found Bool" {|
+module m in out init active
+state active {
+  shared node shared_value : Int = { 10ms => 0 }
+  switch: { 10ms => idle }
+}
+state idle {
+  shared node shared_value : Bool = { 10ms => False }
+  switch: { 10ms => @retain }
+}
+|}

@@ -7,7 +7,7 @@ let () =
   let files = ref [] in
   let syntax_only = ref false in
   Arg.parse [ "-", Arg.Unit (fun () -> files := "-" :: !files), "Read standard input";
-              "--syntax-only", Arg.Set syntax_only, "Skip dependency analysis" ]
+              "--syntax-only", Arg.Set syntax_only, "Check syntax only" ]
     (fun file -> files := file :: !files)
     "TStorm checker (milliseconds only)\nUsage: main.exe FILE.tstorm ...\nUse - for standard input.";
   if !files = [] then (prerr_endline "expected a source file (or - for stdin)"; exit 2);

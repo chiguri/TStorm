@@ -12,7 +12,7 @@ type source =
   | Node of { rules : rule list; guard : guard }
   | Child of string list
 
-type binding = { source : source; span : span }
+type binding = { source : source; typ : Typecheck.t; span : span }
 type edge = { target : string; guards : guard list; span : span }
 type summary = Name_set.t list
 
@@ -32,7 +32,7 @@ let scheduled error clock updates =
   ) (Schedule.Never, []) updates in
   List.rev rules
 
-let references ?states ?(all_branches = false) resolve =
+let references ?states resolve =
   let rec visit result (expr : expr) =
     match expr.value with
     | Variable name when result && Option.fold ~none:false ~some:(Name_set.mem name) states -> []
@@ -42,8 +42,8 @@ let references ?states ?(all_branches = false) resolve =
     | Binary (_, left, right) -> visit false left @ visit false right
     | If (condition, yes, no) ->
         (match condition.value with
-         | Boolean true when not all_branches -> visit result yes
-         | Boolean false when not all_branches -> visit result no
+         | Boolean true -> visit result yes
+         | Boolean false -> visit result no
          | _ -> visit false condition @ visit result yes @ visit result no)
     | Integer _ | Boolean _ | Retain -> []
   in
@@ -133,55 +133,71 @@ let rec switch_targets state_names (expr : expr) =
   | _ -> None :: List.map Option.some (Name_set.elements state_names)
 
 let check_module ~error ~get_child (m : module_) : summary =
+  let port_type (port : port) = Typecheck.of_name ~error port.span port.typ in
   let input_names = List.fold_left (fun set (port : port) -> Name_set.add port.name set)
       Name_set.empty m.inputs in
   let ports = List.fold_left (fun set (port : port) ->
     check_names error "port" port.name set port.span) input_names m.outputs in
   let output_names = Name_set.diff ports input_names in
+  let output_types = List.fold_left (fun types (port : port) ->
+    Names.add port.name (port_type port) types) Names.empty m.outputs in
   let decls, states = split_items m.items in
   let state_names = List.fold_left (fun set (state : state) ->
     check_names error "state" state.name set state.span)
       Name_set.empty states in
   let attributes = List.fold_left (fun attributes state ->
     List.fold_left (fun attributes (decl : declaration) ->
-      let add shared attributes name =
-        (match Names.find_opt name attributes with
-         | Some previous when previous <> shared ->
+      let add shared_type attributes name =
+        (match Names.find_opt name attributes, shared_type with
+         | Some None, Some _ | Some (Some _), None ->
              error decl.span ("value is declared both shared and non-shared: " ^ name)
+         | Some (Some expected), Some actual ->
+             Typecheck.expect ~error decl.span ~context:("shared value " ^ name)
+               ~expected actual
          | _ -> ());
-        Names.add name shared attributes
+        Names.add name shared_type attributes
       in
       match decl.value with
-      | Node { shared; name; _ } -> add shared attributes name
-      | Newnode { outputs; _ } -> List.fold_left (add false) attributes outputs
+      | Node { shared = true; name; typ; _ } ->
+          add (Some (Typecheck.of_name ~error decl.span typ)) attributes name
+      | Node { shared = false; name; _ } -> add None attributes name
+      | Newnode { outputs; _ } -> List.fold_left (add None) attributes outputs
     ) attributes state.declarations) Names.empty states in
   let shared_names = Names.fold (fun name shared names ->
-    if shared then Name_set.add name names else names) attributes Name_set.empty in
+    if Option.is_some shared then Name_set.add name names else names) attributes Name_set.empty in
   let visible_names = Name_set.union output_names shared_names in
-  let add name source span env =
+  let add name source typ span env =
     if Names.mem name env then error span ("duplicate value: " ^ name);
-    Names.add name { source; span } env
+    Names.add name { source; typ; span } env
+  in
+  let add_definition name source typ span env =
+    Option.iter (fun expected ->
+      Typecheck.expect ~error span ~context:("output " ^ name) ~expected typ
+    ) (Names.find_opt name output_types);
+    add name source typ span env
   in
   let inputs = List.fold_left (fun env (port : port) ->
-    add port.name Input port.span env) Names.empty m.inputs in
+    add port.name Input (port_type port) port.span env) Names.empty m.inputs in
   let extend clock env decls =
     List.fold_left (fun env (decl : declaration) ->
       match decl.value with
-      | Node { name; updates; _ } ->
+      | Node { name; typ; updates; _ } ->
+          let typ = Typecheck.of_name ~error decl.span typ in
           let rules = scheduled error clock updates in
           let schedule = List.fold_left (fun set rule ->
             Schedule.union set rule.guard.schedule) Schedule.Never rules in
-          add name (Node { rules; guard = { clock; schedule } }) decl.span env
+          add_definition name (Node { rules; guard = { clock; schedule } }) typ decl.span env
       | Newnode { outputs; module_name; inputs } ->
           let child, summary = get_child decl.span module_name in
           if List.length inputs <> List.length child.inputs ||
              List.length outputs <> List.length child.outputs then
             error decl.span ("wrong number of inputs or outputs for module " ^ module_name);
           let args = List.combine child.inputs inputs in
-          List.fold_left2 (fun env output requires ->
+          List.fold_left2 (fun env (output, port) requires ->
             let dependencies = List.filter_map (fun ((port : port), name) ->
               if Name_set.mem port.name requires then Some name else None) args in
-            add output (Child dependencies) decl.span env) env outputs summary
+            add_definition output (Child dependencies) (port_type port) decl.span env
+          ) env (List.combine outputs child.outputs) summary
     ) env decls
   in
   let globals = extend Module inputs decls in
@@ -234,7 +250,8 @@ let check_module ~error ~get_child (m : module_) : summary =
     in
     let env = extend State globals local_decls in
     let env = List.fold_left (fun env (port : port) ->
-      if Names.mem port.name env then env else add port.name Held port.span env
+      if Names.mem port.name env then env
+      else add port.name Held (Names.find port.name output_types) port.span env
     ) env m.outputs in
     let global_scope = Names.filter (fun name _ ->
       Names.mem name globals || Name_set.mem name visible_names) env in
@@ -243,20 +260,26 @@ let check_module ~error ~get_child (m : module_) : summary =
       | Some binding -> binding
       | None -> error span ("unknown time-varying value: " ^ name); assert false
     in
-    let check_references ?states scope expression =
-      references ?states ~all_branches:true (fun _ name span ->
-        ignore (lookup scope name span); []) expression |> ignore
-    in
+    let lookup_type scope name span = (lookup scope name span).typ in
     let check_declaration scope (decl : declaration) = match decl.value with
-      | Node { updates; _ } -> List.iter (fun (update : update) ->
-          check_references scope update.expression) updates
-      | Newnode { inputs; _ } ->
-          List.iter (fun name -> ignore (lookup scope name decl.span)) inputs
+      | Node { name; updates; _ } ->
+          let expected = lookup_type scope name decl.span in
+          List.iter (fun (update : update) ->
+            Typecheck.value ~error ~lookup:(lookup_type scope) ~context:("update of " ^ name)
+              ~expected update.expression) updates
+      | Newnode { module_name; inputs; _ } ->
+          let child, _ = get_child decl.span module_name in
+          List.iter2 (fun (formal : port) actual ->
+            let typ = lookup_type scope actual decl.span in
+            Typecheck.expect ~error decl.span
+              ~context:(Printf.sprintf "input %s of %s (argument %s)" formal.name module_name actual)
+              ~expected:(port_type formal) typ) child.inputs inputs
     in
     List.iter (check_declaration global_scope) decls;
     List.iter (check_declaration env) local_decls;
     Option.iter (fun state -> List.iter (fun (update : update) ->
-      check_references ~states:state_names env update.expression) state.switches) state;
+      Typecheck.switch ~error ~lookup:(lookup_type env)
+        ~is_state:(fun name -> Name_set.mem name state_names) update.expression) state.switches) state;
     let graph = ref Names.empty in
     let check_last ~name ~span ~read binding =
       if Name_set.mem name input_names || Name_set.mem name output_names then
