@@ -72,7 +72,7 @@ let rec candidate t from = match t with
        | _ -> None)
   | Difference (a, _) -> candidate a from
 
-let first t =
+let next t from =
   let rec search remaining limit time =
     if remaining = 0 then raise Limit;
     match candidate t time with
@@ -82,8 +82,10 @@ let first t =
     | Some n ->
         let limit = match limit with
           | Some _ -> limit
-          | None -> let start, period = bounds t in Some (add start period)
+          | None -> let start, period = bounds t in Some (add (max from start) period)
         in
         search (remaining - 1) limit (add n 1)
   in
-  search 1_000_000 None 0
+  search 1_000_000 None from
+
+let first t = next t 0

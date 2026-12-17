@@ -156,3 +156,69 @@ state a { switch: { 10ms => @retain } }
 module m in out value { 10ms } : Int init a
 state a { switch: { 10ms => @retain } }
 |}
+
+let () =
+  check ~error:"no initialized value is guaranteed for value at 5ms" {|
+module m in out
+node value : Int = { 10ms => 1 }
+node early : Int = { 5ms => value }
+|};
+  check ~error:"no initialized value is guaranteed for value at 15ms in state b" {|
+module m in choose { 0ms } : Bool out value { 20ms } : Int init a
+node copy : Int = { 15ms => value }
+state a {
+  node value : Int = { 10ms => 1 }
+  switch: { 5ms => if choose then b else @retain }
+}
+state b { switch: { 30ms => @retain } }
+|};
+  check {|
+module m in out value { 15ms } : Int init a
+node copy : Int = { 15ms => value }
+state a {
+  node value : Int = { 10ms => 1 }
+  switch: { 10ms => b }
+}
+state b {
+  node copy_in_b : Int = { 5ms => value }
+  switch: { 10ms => @retain }
+}
+|};
+  check ~error:"output value is not guaranteed to be initialized at 5ms" {|
+module m in out value { 5ms } : Int
+node value : Int = { 10ms => 1 }
+|};
+  check ~error:"no initialized value is guaranteed for value at 5ms" {|
+module m in value { 10ms } : Int out
+node early : Int = { 5ms => value }
+|};
+  check ~error:"input x of child requires an initialized value for actual at 15ms in state active" {|
+module parent in out init idle
+state idle { switch: { 10ms => active } }
+state active {
+  newnode (result) = child(actual)
+  node actual : Int = { 6ms => 1 }
+  switch: { 20ms => @retain }
+}
+module child in x { 5ms } : Int out y { 5ms } : Int
+node y : Int = { 5ms => x }
+|};
+  check {|
+module parent in out init idle
+state idle { switch: { 10ms => active } }
+state active {
+  newnode (result) = child(actual)
+  node actual : Int = { 5ms => 1 }
+  node copied : Int = { 5ms => result }
+  switch: { 20ms => @retain }
+}
+module child in x { 5ms } : Int out y { 5ms } : Int
+node y : Int = { 5ms => x }
+|};
+  check ~error:"output value is not guaranteed to be initialized at 12ms in state a" {|
+module m in out value { 12ms } : Int init a
+state a {
+  node value : Int = { 10ms => 1 }
+  switch: { 5ms => a }
+}
+|}

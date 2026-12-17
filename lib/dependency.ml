@@ -116,6 +116,22 @@ let check_names error kind name names span =
   if Name_set.mem name names then error span ("duplicate " ^ kind ^ ": " ^ name);
   Name_set.add name names
 
+let availability error (port : port) =
+  match int_of_string_opt port.available_from_ms with
+  | Some time -> time
+  | None -> error port.span "availability time is too large for initialization analysis"; 0
+
+let rec switch_targets state_names (expr : expr) =
+  match expr.value with
+  | Retain -> [None]
+  | Variable name when Name_set.mem name state_names -> [Some name]
+  | If (condition, yes, no) ->
+      (match condition.value with
+       | Boolean true -> switch_targets state_names yes
+       | Boolean false -> switch_targets state_names no
+       | _ -> switch_targets state_names yes @ switch_targets state_names no)
+  | _ -> None :: List.map Option.some (Name_set.elements state_names)
+
 let check_module ~error ~get_child (m : module_) : summary =
   let input_names = List.fold_left (fun set (port : port) -> Name_set.add port.name set)
       Name_set.empty m.inputs in
@@ -173,6 +189,44 @@ let check_module ~error ~get_child (m : module_) : summary =
     if not (Names.mem port.name globals || Names.mem port.name attributes) then
       error port.span ("output is not defined in the module or any state: " ^ port.name)
   ) m.outputs;
+  let reads ?states expression =
+    references ?states (fun last value span ->
+      if last then [] else [{ Initialization.value; span }]) expression
+  in
+  let initialization_frame env declarations =
+    List.fold_left (fun (frame : Initialization.frame) (decl : declaration) ->
+      match decl.value with
+      | Node { name; _ } ->
+          (match (Names.find name env).source with
+           | Node { rules; _ } ->
+               let updates = List.map (fun (rule : rule) ->
+                 { Initialization.when_ = rule.guard.schedule; result = name;
+                   reads = reads rule.expression }) rules in
+               { frame with updates = updates @ frame.updates }
+           | _ -> assert false)
+      | Newnode { outputs; module_name; inputs = actuals } ->
+          let child, summary = get_child decl.span module_name in
+          let arguments = List.map2 (fun (port : port) value ->
+            (port.name, availability error port, { Initialization.value; span = decl.span })
+          ) child.inputs actuals in
+          let obligations = List.map (fun (formal, time, (actual : Initialization.use)) ->
+            { Initialization.when_ = Schedule.At time; needs = actual;
+              message = Printf.sprintf "input %s of %s requires an initialized value for %s"
+                formal module_name actual.value }) arguments in
+          let updates = List.map2 (fun ((port : port), result) dependencies ->
+            let time = availability error port in
+            (* Earlier requirements have already been checked; later ones cannot
+               be needed to establish this guarantee. Tied requirements can be
+               supplied by updates elsewhere at the same logical time. *)
+            let reads = List.filter_map (fun (formal, required_at, actual) ->
+              if required_at = time && Name_set.mem formal dependencies then Some actual else None
+            ) arguments in
+            { Initialization.when_ = Schedule.At time; result; reads }
+          ) (List.combine child.outputs outputs) summary in
+          { frame with updates = updates @ frame.updates;
+            requirements = obligations @ frame.requirements }
+    ) Initialization.empty declarations
+  in
   let check_state state =
     let local_decls, switch = match state with
       | None -> ([], [])
@@ -249,12 +303,35 @@ let check_module ~error ~get_child (m : module_) : summary =
     ) env;
     List.iter (fun rule -> ignore (edges_for_rule ~states:state_names env rule)) switch;
     check_cycles error !graph;
-    List.map (fun (port : port) -> input_dependencies input_names !graph port.name) m.outputs
+    let summary = List.map (fun (port : port) ->
+      input_dependencies input_names !graph port.name) m.outputs in
+    let frame = Option.map (fun (state : state) ->
+      let frame = initialization_frame env local_decls in
+      let switches = List.map (fun (rule : rule) ->
+        { Initialization.when_ = rule.guard.schedule;
+          reads = reads ~states:state_names rule.expression;
+          targets = switch_targets state_names rule.expression }) switch in
+      (state.name, { frame with switches })) state in
+    (summary, frame)
   in
   let configurations = match states with [] -> [None] | _ -> List.map Option.some states in
-  List.fold_left (fun summary state ->
-    List.map2 Name_set.union summary (check_state state)
-  ) (List.map (fun _ -> Name_set.empty) m.outputs) configurations
+  let summary, frames = List.fold_left (fun (summary, frames) state ->
+    let deps, frame = check_state state in
+    (List.map2 Name_set.union summary deps, Option.to_list frame @ frames)
+  ) (List.map (fun _ -> Name_set.empty) m.outputs, []) configurations in
+  let global = initialization_frame globals decls in
+  let input_updates = List.map (fun (port : port) ->
+    { Initialization.when_ = Schedule.At (availability error port);
+      result = port.name; reads = [] }) m.inputs in
+  let output_guarantees = List.map (fun (port : port) ->
+    { Initialization.when_ = Schedule.At (availability error port);
+      needs = { value = port.name; span = port.span };
+      message = "output " ^ port.name ^ " is not guaranteed to be initialized" }) m.outputs in
+  let global = { global with updates = input_updates @ global.updates;
+                            requirements = output_guarantees @ global.requirements } in
+  let persistent = List.map fst (Names.bindings globals) @ Name_set.elements visible_names in
+  Initialization.check ~error ~span:m.span ~persistent ~initial:m.initial_state ~global ~states:frames;
+  summary
 
 let check sources =
   try
