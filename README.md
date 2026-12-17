@@ -1,7 +1,7 @@
 # TStorm checker
 
-TStormの構文、依存関係、初期化を検査するOCaml実装です。WCTP2026論文
-`../PaperRepo/WCTP2026/WCTP2026.tex` の構文図とプログラム例を出発点にしています。
+TStormの構文、依存関係、初期化を検査するOCaml実装です。
+WCTP2026論文の構文図とプログラム例を出発点にしています。
 時間の単位は **整数のミリ秒 (`ms`) のみ** です。
 
 ## ビルド・検査
@@ -33,10 +33,10 @@ wsl.exe --exec sh -lc 'dune exec bin/main.exe -- examples/indicator.tstorm examp
 ## 論文のプログラム例を検査する
 
 `examples/` には、論文のTStorm例をミリ秒へ換算し、入出力に利用可能時刻を付けたコードを置いています。
-論文から元の例を取り出すには、Python 3で次のコマンドを実行します。
+論文から元の例を取り出すには、`論文フォルダ` を原稿のあるフォルダに置き換え、Python 3で次のコマンドを実行します。
 
 ```sh
-python3 tools/extract_listings.py ../PaperRepo/WCTP2026/WCTP2026.tex --seconds-to-ms --skip-first-listing
+python3 tools/extract_listings.py "論文フォルダ/WCTP2026.tex" --seconds-to-ms --skip-first-listing
 ```
 
 抽出器は `lstlisting` を掲載順に連結します。途中の `node diff` のような断片は
