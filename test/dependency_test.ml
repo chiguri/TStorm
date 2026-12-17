@@ -1,0 +1,107 @@
+open Tstorm
+
+let check ?error source =
+  let filename = "dependency.tstorm" in
+  let modules = match Parser.parse_string ~filename source with
+    | Ok modules -> modules
+    | Error diagnostic -> failwith (Diagnostic.to_string diagnostic)
+  in
+  let result = Dependency.check (List.map (fun m -> (filename, m)) modules) in
+  match error, result with
+  | None, Ok () -> ()
+  | Some prefix, Error diagnostic
+    when diagnostic.filename = filename && String.starts_with ~prefix diagnostic.message -> ()
+  | _, Ok () -> failwith "expected a dependency error"
+  | _, Error diagnostic -> failwith (Diagnostic.to_string diagnostic)
+
+let () =
+  check ~error:"cyclic dependency:" {|
+module m in out
+node a : Int = { 10ms => b }
+node b : Int = { 10ms => a }
+|};
+  check {|
+module m in out
+node a : Int = { 1ms => 0; 10ms => b; 20ms => 0 }
+node b : Int = { 1ms => 0; 10ms => 0; 20ms => a }
+|};
+  check {|
+module m in out x { 10ms } : Int y { 10ms } : Int init a
+state a {
+  node x : Int = { 10ms => 1 }
+  node y : Int = { 10ms => x }
+  switch: { 10ms => b }
+}
+state b {
+  node x : Int = { 10ms => y }
+  node y : Int = { 10ms => 1 }
+  switch: { 10ms => @retain }
+}
+|};
+  check ~error:"cyclic dependency:" {|
+module m in out x { 10ms } : Int init a
+node y : Int = { 10ms => x }
+state a {
+  node x : Int = { 10ms => y }
+  switch: { 10ms => @retain }
+}
+|};
+  check {|
+module m in out
+node a : Int = { 10ms => 0; 10ms * @n + 10ms => a@last + 1 }
+|};
+  check ~error:"no previous value" {|
+module m in out
+node a : Int = { 10ms * @n + 10ms => a@last + 1 }
+|};
+  check ~error:"a@last has no simultaneous update at 15ms" {|
+module m in out
+node a : Int = { 10ms * @n + 10ms => 0 }
+node b : Int = { 15ms => a@last }
+|};
+  check {|
+module m in out
+node a : Int = { 10ms * @n + 10ms => 0 }
+node b : Int = { (10ms * @n + 10ms) but not(10ms) => a@last }
+|};
+  check ~error:"@last is unavailable for input or output a" {|
+module m in a { 0ms } : Int out
+node b : Int = { 10ms => a@last }
+|};
+  check ~error:"@last is unavailable for input or output a" {|
+module m in out a { 10ms } : Int
+node a : Int = { 10ms => 0 }
+node b : Int = { 10ms => a@last }
+|};
+  check ~error:"no previous value" {|
+module m in out init a
+state a {
+  node value : Int = { 10ms * @n + 10ms => value@last + 1 }
+  switch: { 20ms => a }
+}
+|};
+  let parent = {|
+module parent in a { 0ms } : Int out y { 10ms } : Int
+newnode (x, y) = child(a, b)
+node b : Int = { 10ms => x }
+|} in
+  let child x = {|
+module child in a { 0ms } : Int b { 10ms } : Int out x { 10ms } : Int y { 10ms } : Int
+node local : Int = { 10ms => |} ^ x ^ {| }
+node x : Int = { 10ms => local }
+node y : Int = { 10ms => b }
+|} in
+  check (parent ^ child "a");
+  check ~error:"cyclic dependency:" (parent ^ child "b");
+  check ~error:"a period must be positive" {|
+module m in out
+node a : Int = { 0ms * @n + 10ms => 0 }
+|};
+  check ~error:"unknown time-varying value: hidden" {|
+module m in out init a
+node global : Int = { 10ms => hidden }
+state a {
+  node hidden : Int = { 10ms => 0 }
+  switch: { 10ms => @retain }
+}
+|}

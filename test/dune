@@ -1,5 +1,5 @@
-(test
- (name parser_test)
+(tests
+ (names parser_test dependency_test)
  (libraries tstorm)
  (deps (glob_files ../examples/*.tstorm)))
 

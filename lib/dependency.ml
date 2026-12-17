@@ -1,0 +1,254 @@
+open Ast
+
+module Names = Map.Make (String)
+module Name_set = Set.Make (String)
+
+type clock = Module | State
+type guard = { clock : clock; schedule : Schedule.t }
+type rule = { guard : guard; expression : expr }
+type source =
+  | Input
+  | Node of { rules : rule list; guard : guard }
+  | Child of string list
+
+type binding = { source : source; span : span }
+type edge = { target : string; guards : guard list; span : span }
+type summary = Name_set.t list
+
+let fail filename span message =
+  raise (Diagnostic.Error { filename; span; message })
+
+let first error span schedule =
+  try Schedule.first schedule with Schedule.Limit ->
+    error span "timing analysis exceeded its range; simplify the timing expressions";
+    None
+
+let scheduled error clock updates =
+  let _, rules = List.fold_left (fun (earlier, rules) (update : update) ->
+    let schedule = Schedule.of_ast ~error update.timing in
+    let guard = { clock; schedule = Schedule.difference schedule earlier } in
+    (Schedule.union earlier schedule, { guard; expression = update.expression } :: rules)
+  ) (Schedule.Never, []) updates in
+  List.rev rules
+
+let references ?states resolve =
+  let rec visit result (expr : expr) =
+    match expr.value with
+    | Variable name when result && Option.fold ~none:false ~some:(Name_set.mem name) states -> []
+    | Variable name -> resolve false name expr.span
+    | Last name -> resolve true name expr.span
+    | Unary (_, arg) -> visit false arg
+    | Binary (_, left, right) -> visit false left @ visit false right
+    | If (condition, yes, no) ->
+        (match condition.value with
+         | Boolean true -> visit result yes
+         | Boolean false -> visit result no
+         | _ -> visit false condition @ visit result yes @ visit result no)
+    | Integer _ | Boolean _ | Retain -> []
+  in
+  visit (Option.is_some states)
+
+let compatible error span guards =
+  let possible clock =
+    match List.filter_map (fun guard ->
+      if guard.clock = clock then Some guard.schedule else None) guards with
+    | [] -> true
+    | set :: others ->
+        let schedule = List.fold_left Schedule.intersection set others in
+        Option.is_some (first error span schedule)
+  in
+  possible Module && possible State
+
+let check_cycles error graph =
+  let rec reachable next seen order name =
+    if Name_set.mem name seen then (seen, order) else
+    let seen, order = List.fold_left (fun (seen, order) name ->
+      reachable next seen order name) (Name_set.add name seen, order) (next name) in
+    (seen, name :: order)
+  in
+  let reverse = Names.fold (fun name edges reverse ->
+    List.fold_left (fun reverse edge ->
+      Names.update edge.target (fun users ->
+        Some (name :: Option.value ~default:[] users)) reverse) reverse edges
+  ) graph Names.empty in
+  let next name = List.map (fun edge -> edge.target) (Names.find name graph) in
+  let _, order = Names.fold (fun name _ (seen, order) ->
+    reachable next seen order name) graph (Name_set.empty, []) in
+  (* Reject a cycle only when its edge schedules can hold together. The two
+     clocks are considered independently when their relative phase is unknown. *)
+  let rec visit component root path guards name =
+    let edges = Names.find name graph in
+    List.iter (fun edge ->
+      let guards = edge.guards @ guards in
+      if Name_set.mem edge.target component && String.compare edge.target root >= 0 &&
+         compatible error edge.span guards then (
+        if edge.target = root then
+          error edge.span ("cyclic dependency: " ^
+                           String.concat " -> " (List.rev (root :: path)));
+        if not (List.mem edge.target path) then
+          visit component root (edge.target :: path) guards edge.target
+      )) edges
+  in
+  let previous name = Option.value ~default:[] (Names.find_opt name reverse) in
+  ignore (List.fold_left (fun seen root ->
+    if Name_set.mem root seen then seen else
+    let seen, members = reachable previous seen [] root in
+    let component = Name_set.of_list members in
+    List.iter (fun name -> visit component name [name] [] name) members;
+    seen) Name_set.empty order)
+
+let input_dependencies inputs graph name =
+  let rec visit seen name =
+    if Name_set.mem name seen then seen else
+    let seen = Name_set.add name seen in
+    let edges = Option.value ~default:[] (Names.find_opt name graph) in
+    List.fold_left (fun seen edge -> visit seen edge.target) seen edges
+  in
+  Name_set.inter inputs (visit Name_set.empty name)
+
+let split_items items =
+  List.fold_right (fun item (decls, states) -> match item with
+    | Declaration decl -> (decl :: decls, states)
+    | State state -> (decls, state :: states)) items ([], [])
+
+let check_module ~error ~get_child (m : module_) : summary =
+  let input_names = List.fold_left (fun set (port : port) -> Name_set.add port.name set)
+      Name_set.empty m.inputs in
+  let output_names = List.fold_left (fun set (port : port) -> Name_set.add port.name set)
+      Name_set.empty m.outputs in
+  let decls, states = split_items m.items in
+  let state_names = List.fold_left (fun set (state : state) -> Name_set.add state.name set)
+      Name_set.empty states in
+  let shared_names = List.fold_left (fun set state ->
+    List.fold_left (fun set (decl : declaration) -> match decl.value with
+      | Node { shared = true; name; _ } -> Name_set.add name set
+      | _ -> set) set state.declarations) Name_set.empty states in
+  let visible_names = Name_set.union output_names shared_names in
+  let add name source span env =
+    if Names.mem name env then error span ("duplicate value: " ^ name);
+    Names.add name { source; span } env
+  in
+  let inputs = List.fold_left (fun env (port : port) ->
+    add port.name Input port.span env) Names.empty m.inputs in
+  let extend clock env decls =
+    List.fold_left (fun env (decl : declaration) ->
+      match decl.value with
+      | Node { name; updates; _ } ->
+          let rules = scheduled error clock updates in
+          let schedule = List.fold_left (fun set rule ->
+            Schedule.union set rule.guard.schedule) Schedule.Never rules in
+          add name (Node { rules; guard = { clock; schedule } }) decl.span env
+      | Newnode { outputs; module_name; inputs } ->
+          let child, summary = get_child decl.span module_name in
+          if List.length inputs <> List.length child.inputs ||
+             List.length outputs <> List.length child.outputs then
+            error decl.span ("wrong number of inputs or outputs for module " ^ module_name);
+          let args = List.combine child.inputs inputs in
+          List.fold_left2 (fun env output requires ->
+            let dependencies = List.filter_map (fun ((port : port), name) ->
+              if Name_set.mem port.name requires then Some name else None) args in
+            add output (Child dependencies) decl.span env) env outputs summary
+    ) env decls
+  in
+  let globals = extend Module inputs decls in
+  let check_state state =
+    let local_decls, switch = match state with
+      | None -> ([], [])
+      | Some state -> (state.declarations, scheduled error State state.switches)
+    in
+    let env = extend State globals local_decls in
+    let global_scope = Names.filter (fun name _ ->
+      Names.mem name globals || Name_set.mem name visible_names) env in
+    let lookup scope name span =
+      match Names.find_opt name scope with
+      | Some binding -> binding
+      | None -> error span ("unknown time-varying value: " ^ name); assert false
+    in
+    let graph = ref Names.empty in
+    let check_last ~name ~span ~read binding =
+      if Name_set.mem name input_names || Name_set.mem name output_names then
+        error span ("@last is unavailable for input or output " ^ name);
+      match binding.source with
+      | Input | Child _ -> error span ("@last is unavailable for input or output " ^ name)
+      | Node { guard = write; _ } ->
+          if read.clock <> write.clock then
+            error span ("cannot prove a simultaneous update for " ^ name ^ "@last across clocks");
+          (match first error span (Schedule.difference read.schedule write.schedule) with
+           | Some time ->
+               error span (Printf.sprintf "%s@last has no simultaneous update at %dms" name time)
+           | None -> ());
+          match first error span read.schedule, first error span write.schedule with
+          | Some read_time, Some write_time when write_time < read_time -> ()
+          | _ -> error span ("no previous value is guaranteed for " ^ name ^ "@last")
+    in
+    let edges_for_rule ?states scope rule =
+      if not (compatible error rule.expression.span [rule.guard]) then [] else
+      references ?states (fun last name span ->
+        let binding = lookup scope name span in
+        if last then (check_last ~name ~span ~read:rule.guard binding; []) else
+        let guards = match binding.source with
+          | Input | Child _ -> [rule.guard]
+          | Node { guard; _ } -> [rule.guard; guard]
+        in
+        [{ target = name; guards; span }]) rule.expression
+    in
+    Names.iter (fun owner binding ->
+      let scope = if Names.mem owner globals then global_scope else env in
+      let edges = match binding.source with
+        | Input -> []
+        | Node { rules; _ } -> List.concat_map (edges_for_rule scope) rules
+        | Child dependencies ->
+            List.map (fun name ->
+              let target = lookup scope name binding.span in
+              let guards = match target.source with
+                | Node { guard; _ } -> [guard]
+                | Input | Child _ -> []
+              in
+              { target = name; guards; span = binding.span }) dependencies
+      in
+      graph := Names.add owner edges !graph
+    ) env;
+    let check_arguments scope (decl : declaration) = match decl.value with
+      | Node _ -> ()
+      | Newnode { inputs; _ } ->
+          List.iter (fun name -> ignore (lookup scope name decl.span)) inputs
+    in
+    List.iter (check_arguments global_scope) decls;
+    List.iter (check_arguments env) local_decls;
+    List.iter (fun rule -> ignore (edges_for_rule ~states:state_names env rule)) switch;
+    check_cycles error !graph;
+    List.map (fun (port : port) ->
+      if not (Names.mem port.name env) || Name_set.mem port.name input_names then
+        error port.span ("output is not defined: " ^ port.name);
+      input_dependencies input_names !graph port.name) m.outputs
+  in
+  let configurations = match states with [] -> [None] | _ -> List.map Option.some states in
+  List.fold_left (fun summary state ->
+    List.map2 Name_set.union summary (check_state state)
+  ) (List.map (fun _ -> Name_set.empty) m.outputs) configurations
+
+let check sources =
+  try
+    let modules = List.fold_left (fun modules (filename, (m : module_)) ->
+      if Names.mem m.name modules then fail filename m.span ("duplicate module: " ^ m.name);
+      Names.add m.name (filename, m) modules) Names.empty sources in
+    let completed = Hashtbl.create (List.length sources) in
+    let rec analyze active filename (m : module_) =
+      match Hashtbl.find_opt completed m.name with
+      | Some summary -> summary
+      | None ->
+          let active = Name_set.add m.name active in
+          let error = fail filename in
+          let get_child span name =
+            if Name_set.mem name active then error span ("cyclic module dependency: " ^ name);
+            match Names.find_opt name modules with
+            | None -> fail filename span ("unknown module: " ^ name)
+            | Some (filename, child) -> (child, analyze active filename child)
+          in
+          let summary = check_module ~error ~get_child m in
+          Hashtbl.add completed m.name summary;
+          summary
+    in
+    List.iter (fun (filename, m) -> ignore (analyze Name_set.empty filename m)) sources;
+    Ok ()
+  with Diagnostic.Error error -> Error error
