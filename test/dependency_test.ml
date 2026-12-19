@@ -322,3 +322,115 @@ state idle {
   switch: { 10ms => @retain }
 }
 |}
+
+let () =
+  check {|
+module m in out value { 12ms } : Int init warmup
+state warmup {
+  shared node saved : Int = { 5ms => 1 }
+  switch: { 5ms => active }
+}
+state active {
+  node value : Int = { 7ms => saved }
+  switch: { 7ms => if saved == 1 then @retain else warmup }
+}
+|};
+  check {|
+module m in out value { 12ms } : Int init warmup
+node value : Int = { 12ms => saved }
+state warmup {
+  shared node saved : Int = { 5ms => 1 }
+  switch: { 5ms => active }
+}
+state active { switch: { 20ms => @retain } }
+|};
+  check ~error:("no initialized value is guaranteed for saved at 17ms in state active" ^
+                " (transition path: warmup --5ms--> bypass --12ms--> active)") {|
+module m in choose { 0ms } : Bool out init warmup
+state warmup {
+  shared node saved : Int = { 10ms => 1 }
+  switch: { 5ms => if choose then bypass else @retain; 10ms => active }
+}
+state bypass { switch: { 7ms => active } }
+state active { switch: { 5ms => if saved == 1 then @retain else warmup } }
+|};
+  check ~error:("no initialized value is guaranteed for ready at 6ms in state active" ^
+                " (transition path: warmup --5ms--> active)") {|
+module m in choose { 0ms } : Bool ready { 9ms } : Bool out init warmup
+state warmup { switch: { 5ms => if choose then active else @retain; 10ms => active } }
+state active { switch: { 1ms => if ready then @retain else warmup } }
+|};
+  check ~error:("output value is not guaranteed to be initialized at 20ms in state waiting" ^
+                " (transition path: warmup --7ms--> waiting)") {|
+module m in choose { 0ms } : Bool out value { 20ms } : Int init warmup
+state warmup { switch: { 7ms => waiting } }
+state waiting { switch: { 5ms * @n + 5ms => if choose then ready else @retain } }
+state ready {
+  node value : Int = { 2ms => 1 }
+  switch: { 2ms => @retain }
+}
+|};
+  check {|
+module m in out value { 12ms } : Int init warmup
+state warmup { switch: { 5ms => active; 8ms => bypass } }
+state active {
+  node value : Int = { 7ms => 1 }
+  switch: { 7ms => @retain }
+}
+state bypass { switch: { 20ms => @retain } }
+|};
+  check {|
+module m in out value { 10ms } : Int init warmup
+state warmup {
+  shared node saved : Int = { 5ms => 1 }
+  switch: { 5ms => active }
+}
+state active {
+  shared node saved : Int = { 5ms => saved@last + 1 }
+  node value : Int = { 5ms => saved }
+  switch: { 5ms => if saved@last == 1 then @retain else warmup }
+}
+|};
+  check ~error:("no previous value is guaranteed for saved@last at 10ms in state active" ^
+                " (transition path: warmup --5ms--> active)") {|
+module m in out init warmup
+state warmup {
+  shared node saved : Int = { 6ms => 1 }
+  switch: { 5ms => active }
+}
+state active {
+  shared node saved : Int = { 5ms => saved@last + 1 }
+  switch: { 5ms => @retain }
+}
+|};
+  check ~error:"saved@last has no simultaneous update in this state" {|
+module m in out init warmup
+state warmup {
+  shared node saved : Int = { 5ms => 1 }
+  switch: { 5ms => active }
+}
+state active {
+  node value : Int = { 5ms => saved@last }
+  switch: { 5ms => @retain }
+}
+|}
+
+let () =
+  let child = {|
+module child in input { 2ms } : Int out value { 2ms } : Int
+node value : Int = { 2ms => input }
+|} in
+  let parent update_time = {|
+module parent in out result { 7ms } : Int init warmup
+state warmup {
+  shared node saved : Int = { |} ^ update_time ^ {| => 1 }
+  switch: { 5ms => active }
+}
+state active {
+  newnode (result) = child(saved)
+  switch: { 10ms => @retain }
+}
+|} in
+  check (parent "5ms" ^ child);
+  check ~error:("input input of child requires an initialized value for saved at 7ms in state active" ^
+                " (transition path: warmup --5ms--> active)") (parent "6ms" ^ child)

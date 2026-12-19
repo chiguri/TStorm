@@ -1,12 +1,18 @@
 module Values = Set.Make (String)
 
 type use = { value : string; span : Ast.span }
-type update = { when_ : Schedule.t; result : string; reads : use list }
+type update = {
+  when_ : Schedule.t;
+  result : string;
+  reads : use list;
+  previous_reads : use list;
+}
 type requirement = { when_ : Schedule.t; needs : use; message : string }
 
 type switch = {
   when_ : Schedule.t;
   reads : use list;
+  previous_reads : use list;
   targets : string option list; (* None means retain. *)
 }
 
@@ -42,16 +48,29 @@ type position = {
   entered : int;
   module_due : bool;
   initialized : Values.t;
+  entries : (int * string) list;
 }
 
 let check ~error ~span ~persistent ~initial ~global ~states =
   let fail_at position span message =
     let state = match position.state with None -> "" | Some name -> " in state " ^ name in
-    error span (Printf.sprintf "%s at %dms%s" message position.time state)
+    let path = match List.rev position.entries with
+      | (_, initial) :: (_ :: _ as transitions) ->
+          let steps = List.map (fun (time, name) ->
+            Printf.sprintf " --%dms--> %s" time name) transitions in
+          " (transition path: " ^ initial ^ String.concat "" steps ^ ")"
+      | _ -> ""
+    in
+    error span (Printf.sprintf "%s at %dms%s%s" message position.time state path)
   in
   let read_error name = "no initialized value is guaranteed for " ^ name in
   let missing initialized reads =
     List.find_opt (fun read -> not (Values.mem read.value initialized)) reads
+  in
+  let check_previous position reads =
+    Option.iter (fun read ->
+      fail_at position read.span ("no previous value is guaranteed for " ^ read.value ^ "@last")
+    ) (missing position.initialized reads)
   in
   let rec apply_updates position requirements initialized = function
     | [] -> initialized
@@ -100,7 +119,9 @@ let check ~error ~span ~persistent ~initial ~global ~states =
       in
       Option.iter (fun time -> enqueue { position with time; module_due = true }) next
     in
-    enqueue { state = initial; time = 0; entered = 0; module_due = true; initialized = Values.empty };
+    let entries = List.map (fun state -> (0, state)) (Option.to_list initial) in
+    enqueue { state = initial; time = 0; entered = 0; module_due = true;
+              initialized = Values.empty; entries };
     while not (Queue.is_empty pending) do
       let position = Queue.take pending in
       let local = local position.state in
@@ -114,22 +135,25 @@ let check ~error ~span ~persistent ~initial ~global ~states =
       let requirements = List.concat_map (fun (frame, time) ->
         List.filter (fun (req : requirement) -> Schedule.contains req.when_ time)
           frame.requirements) frames in
+      List.iter (fun (update : update) -> check_previous position update.previous_reads) updates;
       let initialized = apply_updates position requirements position.initialized updates in
       List.iter (fun req ->
         if not (Values.mem req.needs.value initialized) then
           fail_at position req.needs.span req.message) requirements;
-      let position = { position with initialized } in
+      let updated = { position with initialized } in
       match List.find_opt (fun (rule : switch) -> Schedule.contains rule.when_ local_time)
               local.frame.switches with
-      | None -> advance position
+      | None -> advance updated
       | Some rule ->
-          Option.iter (fun read -> fail_at position read.span (read_error read.value))
+          check_previous position rule.previous_reads;
+          Option.iter (fun read -> fail_at updated read.span (read_error read.value))
             (missing initialized rule.reads);
           List.iter (function
-            | None -> advance position
+            | None -> advance updated
             | Some state -> enqueue {
                 state = Some state; time = position.time; entered = position.time;
                 module_due = false; initialized = Values.inter persistent initialized;
+                entries = (position.time, state) :: position.entries;
               }) rule.targets
     done
   with Schedule.Limit ->

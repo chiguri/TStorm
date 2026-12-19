@@ -165,8 +165,9 @@ let check_module ~error ~get_child (m : module_) : summary =
       | Node { shared = false; name; _ } -> add None attributes name
       | Newnode { outputs; _ } -> List.fold_left (add None) attributes outputs
     ) attributes state.declarations) Names.empty states in
-  let shared_names = Names.fold (fun name shared names ->
-    if Option.is_some shared then Name_set.add name names else names) attributes Name_set.empty in
+  let shared_types = Names.filter_map (fun _ typ -> typ) attributes in
+  let shared_names = Names.fold (fun name _ names -> Name_set.add name names)
+      shared_types Name_set.empty in
   let visible_names = Name_set.union output_names shared_names in
   let add name source typ span env =
     if Names.mem name env then error span ("duplicate value: " ^ name);
@@ -209,7 +210,9 @@ let check_module ~error ~get_child (m : module_) : summary =
   ) m.outputs;
   let reads ?states expression =
     references ?states (fun last value span ->
-      if last then [] else [{ Initialization.value; span }]) expression
+      let read = { Initialization.value; span } in
+      [if last then Either.Right read else Either.Left read]) expression
+    |> List.partition_map Fun.id
   in
   let initialization_frame env declarations =
     List.fold_left (fun (frame : Initialization.frame) (decl : declaration) ->
@@ -218,8 +221,9 @@ let check_module ~error ~get_child (m : module_) : summary =
           (match (Names.find name env).source with
            | Node { rules; _ } ->
                let updates = List.map (fun (rule : rule) ->
+                 let reads, previous_reads = reads rule.expression in
                  { Initialization.when_ = rule.guard.schedule; result = name;
-                   reads = reads rule.expression }) rules in
+                   reads; previous_reads }) rules in
                { frame with updates = updates @ frame.updates }
            | _ -> assert false)
       | Newnode { outputs; module_name; inputs = actuals } ->
@@ -239,7 +243,7 @@ let check_module ~error ~get_child (m : module_) : summary =
             let reads = List.filter_map (fun (formal, required_at, actual) ->
               if required_at = time && Name_set.mem formal dependencies then Some actual else None
             ) arguments in
-            { Initialization.when_ = Schedule.At time; result; reads }
+            { Initialization.when_ = Schedule.At time; result; reads; previous_reads = [] }
           ) (List.combine child.outputs outputs) summary in
           { frame with updates = updates @ frame.updates;
             requirements = obligations @ frame.requirements }
@@ -255,6 +259,9 @@ let check_module ~error ~get_child (m : module_) : summary =
       if Names.mem port.name env then env
       else add port.name Held (Names.find port.name output_types) port.span env
     ) env m.outputs in
+    let env = Names.fold (fun name typ env ->
+      if Names.mem name env then env else add name Held typ m.span env
+    ) shared_types env in
     let global_scope = Names.filter (fun name _ ->
       Names.mem name globals || Name_set.mem name visible_names) env in
     let lookup scope name span =
@@ -287,17 +294,15 @@ let check_module ~error ~get_child (m : module_) : summary =
       if Name_set.mem name input_names || Name_set.mem name output_names then
         error span ("@last is unavailable for input or output " ^ name);
       match binding.source with
-      | Input | Held | Child _ -> error span ("@last is unavailable for input or output " ^ name)
+      | Input | Child _ -> error span ("@last is unavailable for input or output " ^ name)
+      | Held -> error span (name ^ "@last has no simultaneous update in this state")
       | Node { guard = write; _ } ->
           if read.clock <> write.clock then
             error span ("cannot prove a simultaneous update for " ^ name ^ "@last across clocks");
-          (match first error span (Schedule.difference read.schedule write.schedule) with
+          match first error span (Schedule.difference read.schedule write.schedule) with
            | Some time ->
                error span (Printf.sprintf "%s@last has no simultaneous update at %dms" name time)
-           | None -> ());
-          match first error span read.schedule, first error span write.schedule with
-          | Some read_time, Some write_time when write_time < read_time -> ()
-          | _ -> error span ("no previous value is guaranteed for " ^ name ^ "@last")
+           | None -> ()
     in
     let edges_for_rule ?states scope rule =
       if not (compatible error rule.expression.span [rule.guard]) then [] else
@@ -333,8 +338,9 @@ let check_module ~error ~get_child (m : module_) : summary =
     let frame = Option.map (fun (state : state) ->
       let frame = initialization_frame env local_decls in
       let switches = List.map (fun (rule : rule) ->
+        let reads, previous_reads = reads ~states:state_names rule.expression in
         { Initialization.when_ = rule.guard.schedule;
-          reads = reads ~states:state_names rule.expression;
+          reads; previous_reads;
           targets = switch_targets state_names rule.expression }) switch in
       (state.name, { frame with switches })) state in
     (summary, frame)
@@ -347,7 +353,7 @@ let check_module ~error ~get_child (m : module_) : summary =
   let global = initialization_frame globals decls in
   let input_updates = List.map (fun (port : port) ->
     { Initialization.when_ = Schedule.At (availability error port);
-      result = port.name; reads = [] }) m.inputs in
+      result = port.name; reads = []; previous_reads = [] }) m.inputs in
   let output_guarantees = List.map (fun (port : port) ->
     { Initialization.when_ = Schedule.At (availability error port);
       needs = { value = port.name; span = port.span };
