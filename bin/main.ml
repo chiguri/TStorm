@@ -6,11 +6,22 @@ let read_all channel =
 let () =
   let files = ref [] in
   let syntax_only = ref false in
+  let emit_c = ref None and emit_skeleton = ref None in
   Arg.parse [ "-", Arg.Unit (fun () -> files := "-" :: !files), "Read standard input";
-              "--syntax-only", Arg.Set syntax_only, "Check syntax only" ]
+              "--syntax-only", Arg.Set syntax_only, "Check syntax only";
+              "--emit-c", Arg.String (fun root -> emit_c := Some root),
+              "MODULE Generate C for MODULE on standard output";
+              "--emit-skeleton", Arg.String (fun root -> emit_skeleton := Some root),
+              "MODULE Generate C callbacks for MODULE on standard output" ]
     (fun file -> files := file :: !files)
     "TStorm checker (milliseconds only)\nUsage: main.exe FILE.tstorm ...\nUse - for standard input.";
   if !files = [] then (prerr_endline "expected a source file (or - for stdin)"; exit 2);
+  let emission = match !syntax_only, !emit_c, !emit_skeleton with
+    | _, None, None -> None
+    | false, Some root, None -> Some (Tstorm.C_codegen.Program, root)
+    | false, None, Some root -> Some (Tstorm.C_codegen.Skeleton, root)
+    | _ -> prerr_endline "choose one of --syntax-only, --emit-c, or --emit-skeleton"; exit 2
+  in
   let failed = ref false in
   let report error =
     failed := true;
@@ -31,9 +42,14 @@ let () =
   if not !failed && not !syntax_only then (
     let sources = List.concat_map (fun (filename, modules) ->
       List.map (fun m -> (filename, m)) modules) parsed in
-    match Tstorm.Dependency.check sources with Ok () -> () | Error error -> report error
+    match emission with
+    | None -> (match Tstorm.Dependency.check sources with Ok () -> () | Error error -> report error)
+    | Some (output, root) ->
+        (match Tstorm.C_codegen.generate output ~root sources with
+         | Ok code -> print_string code
+         | Error error -> report error)
   );
-  if not !failed || !syntax_only then
+  if emission = None && (not !failed || !syntax_only) then
     List.iter (fun (filename, modules) ->
       Printf.printf "%s: OK (%d module(s))\n" filename (List.length modules)) parsed;
   if !failed then exit 1

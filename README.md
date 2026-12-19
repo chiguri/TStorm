@@ -1,6 +1,6 @@
-# TStorm checker
+# TStorm
 
-TStormの構文、型、依存関係、初期化を検査するOCaml実装です。
+TStormの構文、型、依存関係、初期化を検査し、Cを生成するOCaml実装です。
 WCTP2026論文の構文図とプログラム例を出発点にしています。
 時間の単位は **整数のミリ秒 (`ms`) のみ** です。
 
@@ -107,7 +107,21 @@ python3 tools/extract_listings.py "論文フォルダ/WCTP2026.tex" --seconds-to
 - `Int` は当面、生成先のCの `int` に対応させます。整数型を選ぶオプションやディレクティブ、ゼロ除算やオーバーフローを処理するランタイム規約は後で検討します。
 - 同じ論理時刻に発火する更新を依存グラフのトポロジカルソートで並べ、各モジュールの `switch` はそのモジュールの更新の最後に評価します。
 - モジュールの状態にはXStormと同様にCの構造体と共用体を使います。モジュール直下の値、入出力、`shared` は構造体に置き、状態ローカルの値は共用体に置きます。読み込み前の書き込みは静的に検査するため、切替時のローカル領域の消去は不要です。
-- 最上位モジュールの外部入力は、宣言の利用可能時刻以降に値を返せるよう、組み込み側で用意します。生成する入力関数のスケルトンには、最初に読み取りが必要になりうる時刻をコメントで示します。
+- 最上位モジュールの外部入力は、宣言の利用可能時刻以降に値を返せるよう、組み込み側で用意します。入力関数のスケルトンには、宣言時刻と、更新規則の発火時刻から求めた初回読み取り時刻の保守的な下限をコメントで示します。
+
+最上位のモジュール名と、それが使うモジュールのソースを指定します。生成コードとスケルトンは、それぞれ標準出力に書き出します。
+
+```sh
+dune exec bin/main.exe -- --emit-c water_alarm examples/indicator.tstorm examples/water_alarm.tstorm > program.c
+dune exec bin/main.exe -- --emit-skeleton water_alarm examples/indicator.tstorm examples/water_alarm.tstorm > skeleton.c
+cc -std=c99 program.c skeleton.c -o water_alarm
+```
+
+スケルトンにある `tstorm_wait_ms`、`tstorm_read_` で始まる入力関数、`tstorm_write_` で始まる出力関数を実行環境に合わせて実装します。スケルトンの待機は空で、入力は既定値を返します。生成コードは標準C99で、待機とI/Oはこれらの関数を介して呼び出します。
+
+`tstorm_step()` は次の論理時刻までの待機、時変値の更新、外部出力、状態遷移を一回行います。次の更新がなければ `false` を返します。`tstorm_run()` は `tstorm_step()` を繰り返します。同じ論理時刻に同じ外部入力を複数回参照しても、読み取り関数の呼び出しは一回です。外部出力は更新のたびに書き出します。
+
+Pythonのテストには、生成Cをコンパイルし、仮想時計で更新順と状態遷移を確認するテストも含まれます。Cコンパイラは `CC` で指定できます。
 
 ## 時計をまたぐ `@last` の検査メモ
 
@@ -139,7 +153,8 @@ state run {
 - `lib/typecheck.ml`: 型名、式、`switch` の結果の検査。
 - `lib/schedule.ml`: 依存検査で使う更新時刻の集合演算。
 - `lib/initialization.ml`: 状態遷移を含む初期化と入出力契約の検査。
-- `bin/main.ml`: 構文、依存関係、初期化の検査コマンド。
+- `lib/c_codegen.ml`、`lib/c_runtime.ml`: Cとスケルトンの生成、生成コードの更新ループ。
+- `bin/main.ml`: 静的検査とC生成のコマンド。
 - `test/parser_test.ml`: 正常系、優先順位、異常系、診断位置のテスト。
 
 ライブラリの入口は `Tstorm.Parser.parse_string ?filename source` です。
